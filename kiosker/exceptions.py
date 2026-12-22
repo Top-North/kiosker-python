@@ -7,6 +7,9 @@ class KioskerException(Exception):
 class ConnectionError(KioskerException):
     """Exception raised when connection to Kiosker device fails."""
 
+class TimeoutError(ConnectionError):
+    """Exception raised when the device doesn't answer within the timeout."""
+
 class AuthenticationError(KioskerException):
     """Exception raised when authentication fails."""
 

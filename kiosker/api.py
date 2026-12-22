@@ -2,9 +2,16 @@ import ssl
 from typing import Any
 import httpx
 from .data import Printer, Status, Result, Blackout, ScreensaverState, ASAMState, Certificate
-from .exceptions import ConnectionError, TLSVerificationError, AuthenticationError, IPAuthenticationError, BadRequestError, PingError, NotFoundError, ConflictError
+from .exceptions import ConnectionError, TimeoutError, TLSVerificationError, AuthenticationError, IPAuthenticationError, BadRequestError, PingError, NotFoundError, ConflictError
 
 API_PATH = '/api/v1'
+
+# Seconds to wait for an answer. httpx's own default (5 s) is too short for calls the device
+# answers slowly, eg. printer discovery.
+DEFAULT_TIMEOUT = 10.0
+
+# printer/list searches the network for about 5 seconds before it answers.
+PRINTER_DISCOVERY_TIMEOUT = 15.0
 
 class KioskerAPI:
     """Client for the Kiosker REST API.
@@ -12,13 +19,14 @@ class KioskerAPI:
     All methods can raise the following exceptions, in addition to the ones listed per method:
 
     - ConnectionError: The device can't be reached, or it returned an unexpected status code.
+    - TimeoutError: The device didn't answer within the timeout. A subclass of ConnectionError.
     - TLSVerificationError: TLS certificate verification failed (only when ``ssl=True`` and ``verify`` is set).
     - AuthenticationError: The token is missing or invalid (HTTP 401).
     - IPAuthenticationError: The client IP isn't in the device's IP filter whitelist (HTTP 403).
     - BadRequestError: The request was rejected as invalid (HTTP 400). The message contains the device's reason.
     """
 
-    def __init__(self, host, token, port=8081, ssl=False, verify: bool | ssl.SSLContext =False):
+    def __init__(self, host, token, port=8081, ssl=False, verify: bool | ssl.SSLContext =False, timeout: float = DEFAULT_TIMEOUT):
         """Create an API client for a Kiosker device.
 
         Args:
@@ -29,6 +37,9 @@ class KioskerAPI:
             verify: TLS verification. ``False`` (default) accepts any certificate, such as a
                 self-signed one, ``True`` uses the system CA store, or pass an ``ssl.SSLContext``
                 to trust a specific certificate.
+            timeout: Seconds to wait for the device to answer. Defaults to 10.
+                ``printers_list()`` always waits at least 15 seconds, since printer discovery
+                takes about 5 seconds on the device.
         """
         if ssl:
             self.conf_host = f'https://{host}:{port}'
@@ -39,10 +50,15 @@ class KioskerAPI:
                              'Authorization': f'Bearer {token}'}
 
         self.verify = verify
+        self.timeout = timeout
 
-    def _get(self, path: str):
+    def _request(self, method: str, path: str, json=None, timeout: float | None = None):
+        # httpx.delete() can't send a body, so every method goes through request()
         try:
-            r = httpx.get(f'{self.conf_host}{API_PATH}{path}', headers=self.conf_headers, verify=self.verify)
+            r = httpx.request(method, f'{self.conf_host}{API_PATH}{path}', headers=self.conf_headers, json=json,
+                              verify=self.verify, timeout=timeout if timeout is not None else self.timeout)
+        except httpx.TimeoutException as e:
+            raise TimeoutError(f"The device didn't answer in time ({e})")
         except httpx.ConnectError as e:
             if "CERTIFICATE_VERIFY_FAILED" in str(e) or "SSL" in str(e):
                 raise TLSVerificationError(e)
@@ -51,30 +67,14 @@ class KioskerAPI:
             raise ConnectionError(e)
         return self._handle(r)
 
-    def _post(self, path: str, json=None):
-        if json is None:
-            json = {}
-        try:
-            r = httpx.post(f'{self.conf_host}{API_PATH}{path}', headers=self.conf_headers, json=json, verify=self.verify)
-        except httpx.ConnectError as e:
-            if "CERTIFICATE_VERIFY_FAILED" in str(e) or "SSL" in str(e):
-                raise TLSVerificationError(e)
-            raise ConnectionError(e)
-        except Exception as e:
-            raise ConnectionError(e)
-        return self._handle(r)
+    def _get(self, path: str, timeout: float | None = None):
+        return self._request('GET', path, timeout=timeout)
 
-    def _delete(self, path: str, json=None):
-        # httpx.delete() can't send a body, so use request()
-        try:
-            r = httpx.request('DELETE', f'{self.conf_host}{API_PATH}{path}', headers=self.conf_headers, json=json, verify=self.verify)
-        except httpx.ConnectError as e:
-            if "CERTIFICATE_VERIFY_FAILED" in str(e) or "SSL" in str(e):
-                raise TLSVerificationError(e)
-            raise ConnectionError(e)
-        except Exception as e:
-            raise ConnectionError(e)
-        return self._handle(r)
+    def _post(self, path: str, json=None, timeout: float | None = None):
+        return self._request('POST', path, json=json if json is not None else {}, timeout=timeout)
+
+    def _delete(self, path: str, json=None, timeout: float | None = None):
+        return self._request('DELETE', path, json=json, timeout=timeout)
 
     @staticmethod
     def _reason(r, default: str) -> str:
@@ -383,7 +383,7 @@ class KioskerAPI:
         Returns:
             list[Printer]: The printers found, possibly empty.
         """
-        printer_data = self._get('/printer/list').get('printers') or []
+        printer_data = self._get('/printer/list', timeout=max(self.timeout, PRINTER_DISCOVERY_TIMEOUT)).get('printers') or []
         return [Printer.from_dict(p) for p in printer_data]
 
     # Client certificates

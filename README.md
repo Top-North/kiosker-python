@@ -23,12 +23,14 @@ Whether you're managing a single kiosk or deploying a fleet of devices across mu
 pip install kiosker-python-api
 ```
 
+Requires Python 3.11 or later.
+
 ---
 
 ### Setup
 
 ```python
-KioskerAPI(host, token, port = 8081, ssl = False, verify = False)
+KioskerAPI(host, token, port = 8081, ssl = False, verify = False, timeout = 10)
 ```
 
 ```python
@@ -44,6 +46,7 @@ api = KioskerAPI('10.0.1.100', 'token')
 - **port** (int, optional): Port number (default: 8081)
 - **ssl** (bool, optional): Use HTTPS instead of HTTP (default: False)
 - **verify** (bool | ssl.SSLContext, optional): TLS certificate verification. `False` accepts any certificate, such as a self-signed one (default), `True` uses the system CA store, or pass an `ssl.SSLContext` to trust a specific certificate
+- **timeout** (float, optional): Seconds to wait for the device to answer (default: 10). `printers_list()` always waits at least 15 seconds, since printer discovery takes about 5 seconds on the device
 
 ---
 
@@ -269,7 +272,7 @@ printers = api.printers_list()
 for printer in printers:
     print(f"{printer.name}: {printer.url}")
 ```
-**Description**: Discovers AirPrint printers on the local network. Takes about 5 seconds.
+**Description**: Discovers AirPrint printers on the local network. Takes about 5 seconds, so this call waits up to 15 seconds for an answer.
 
 #### List Client Certificates
 ```python
@@ -408,6 +411,7 @@ All custom exceptions inherit from the base `KioskerException` class:
 from kiosker.exceptions import (
     KioskerException,
     ConnectionError,
+    TimeoutError,
     AuthenticationError,
     IPAuthenticationError,
     TLSVerificationError,
@@ -422,6 +426,7 @@ from kiosker.exceptions import (
 
 - **`KioskerException`**: Base exception for all Kiosker API errors
 - **`ConnectionError`**: Raised when connection to the Kiosker device fails
+- **`TimeoutError`**: Raised when the device doesn't answer within the timeout. A subclass of `ConnectionError`, so `except ConnectionError` still catches it
 - **`AuthenticationError`**: Raised when authentication fails
 - **`IPAuthenticationError`**: Raised when IP-list authentication fails
 - **`TLSVerificationError`**: Raised when TLS verification fails
