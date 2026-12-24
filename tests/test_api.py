@@ -7,6 +7,9 @@ import os
 def env_flag(name):
     return os.environ.get(name, "false").lower() in ("true", "1", "yes", "on")
 
+if "HOST" not in os.environ or "TOKEN" not in os.environ:
+    pytest.skip("Set HOST and TOKEN to run the tests against a device", allow_module_level=True)
+
 host = os.environ["HOST"]
 token = os.environ["TOKEN"]
 ssl = env_flag("SSL")
@@ -198,7 +201,7 @@ def test_client_certificates():
     for certificate in certificates:
         print(f'Certificate: {certificate.id} {certificate.fingerprint} {certificate.hosts} {certificate.metadata.subject_name}')
 
-# Opt-in tests that change the device. Enable with SETTINGS=true, PRINTER=true, or CLIENT_CERTS=true.
+# Opt-in tests that change the device. Enable with SETTINGS=true, PRINTER=true, TABS=true, or CLIENT_CERTS=true.
 
 @pytest.mark.skipif(not env_flag("SETTINGS"), reason="Set SETTINGS=true to run (changes the start page url)")
 def test_settings_set():
@@ -234,6 +237,34 @@ def test_printer_set():
     print(f'Default printer: {default_printer}')
     assert default_printer.name == printer.name
     assert default_printer.url == printer.url
+
+@pytest.mark.skipif(not env_flag("TABS"), reason="Set TABS=true to run (opens and closes a tab, requires app version 27.1.1)")
+def test_tabs():
+
+    before = api.tabs_list()
+    print(f'Tabs: {before}')
+    first = next(t for t in before if t.active)
+
+    tab = api.tab_open('https://example.com')
+    print(f'Opened tab: {tab}')
+    try:
+        assert tab.active is True
+        assert len(api.tabs_list()) == len(before) + 1
+
+        assert api.navigate_refresh(tab=tab.id).error is False
+
+        shown = api.tab_show(first.id)
+        print(f'Shown tab: {shown}')
+        assert shown.id == first.id
+        assert shown.active is True
+    finally:
+        result = api.tab_close(tab.id)
+        print(f'Tab closed: {result}')
+
+    assert len(api.tabs_list()) == len(before)
+
+    with pytest.raises(NotFoundError):
+        api.tab_show(1000)
 
 # Public test client certificate from https://badssl.com, not a secret.
 BADSSL_P12_PASSWORD = 'badssl.com'

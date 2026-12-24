@@ -1,8 +1,8 @@
 import ssl
 from typing import Any
 import httpx
-from .data import Printer, Status, Result, Blackout, ScreensaverState, ASAMState, Certificate
-from .exceptions import ConnectionError, TimeoutError, TLSVerificationError, AuthenticationError, IPAuthenticationError, BadRequestError, PingError, NotFoundError, ConflictError
+from .data import Printer, Status, Result, Blackout, ScreensaverState, ASAMState, Certificate, Tab
+from .exceptions import ConnectionError, TimeoutError, TLSVerificationError, AuthenticationError, ForbiddenError, IPAuthenticationError, BadRequestError, PingError, NotFoundError, ConflictError, NotSupportedError
 
 API_PATH = '/api/v1'
 
@@ -12,6 +12,13 @@ DEFAULT_TIMEOUT = 10.0
 
 # printer/list searches the network for about 5 seconds before it answers.
 PRINTER_DISCOVERY_TIMEOUT = 15.0
+
+# Setting asam/state waits up to 10 seconds for iOS before it answers.
+ASAM_TIMEOUT = 15.0
+
+# How the device's reason starts when the IP filter rejects a request. Other 403 answers mean that
+# the kiosk's settings don't allow the action.
+IP_FILTER_REASON = 'IP Filtering failed'
 
 class KioskerAPI:
     """Client for the Kiosker REST API.
@@ -23,6 +30,7 @@ class KioskerAPI:
     - TLSVerificationError: TLS certificate verification failed (only when ``ssl=True`` and ``verify`` is set).
     - AuthenticationError: The token is missing or invalid (HTTP 401).
     - IPAuthenticationError: The client IP isn't in the device's IP filter whitelist (HTTP 403).
+      A subclass of ForbiddenError, which is raised for other actions the device doesn't allow.
     - BadRequestError: The request was rejected as invalid (HTTP 400). The message contains the device's reason.
     """
 
@@ -39,7 +47,8 @@ class KioskerAPI:
                 to trust a specific certificate.
             timeout: Seconds to wait for the device to answer. Defaults to 10.
                 ``printers_list()`` always waits at least 15 seconds, since printer discovery
-                takes about 5 seconds on the device.
+                takes about 5 seconds on the device. So does ``asam_set_enabled_state()``, since
+                the device waits up to 10 seconds for iOS.
         """
         if ssl:
             self.conf_host = f'https://{host}:{port}'
@@ -73,6 +82,9 @@ class KioskerAPI:
     def _post(self, path: str, json=None, timeout: float | None = None):
         return self._request('POST', path, json=json if json is not None else {}, timeout=timeout)
 
+    def _put(self, path: str, json=None, timeout: float | None = None):
+        return self._request('PUT', path, json=json if json is not None else {}, timeout=timeout)
+
     def _delete(self, path: str, json=None, timeout: float | None = None):
         return self._request('DELETE', path, json=json, timeout=timeout)
 
@@ -89,7 +101,10 @@ class KioskerAPI:
         elif r.status_code == 401:
             raise AuthenticationError("Unauthorized")
         elif r.status_code == 403:
-            raise IPAuthenticationError("IP not allowed")
+            reason = self._reason(r, '')
+            if not reason or reason.startswith(IP_FILTER_REASON):
+                raise IPAuthenticationError(reason or "IP not allowed")
+            raise ForbiddenError(reason)
         elif r.status_code == 400:
             raise BadRequestError(self._reason(r, "Bad request"))
         elif r.status_code == 404:
@@ -97,7 +112,8 @@ class KioskerAPI:
         elif r.status_code == 409:
             raise ConflictError(self._reason(r, "Conflict"))
         else:
-            raise ConnectionError(r.status_code)
+            reason = self._reason(r, '')
+            raise ConnectionError(f'{r.status_code}: {reason}' if reason else r.status_code)
 
     def status(self):
         """Get the current device status.
@@ -125,61 +141,187 @@ class KioskerAPI:
         else:
             raise PingError(result.reason if result.reason else "Ping failed with unknown error")
 
+    @staticmethod
+    def _tab_reference(tab: int | None) -> dict[str, int]:
+        return {} if tab is None else {'tab': tab}
+
     # Navigation
-    def navigate_home(self):
+    def navigate_home(self, tab: int | None = None):
         """Navigate to the configured start page.
 
+        Without ``tab``, this ends the visit (from app version 27.1.1): tabs other than the home
+        tabs close, each home tab loads its home address, and the first tab is shown. With
+        ``tab``, only that tab loads its home address.
+
+        Args:
+            tab: The id of the tab to use, from ``tabs_list()``. The tab isn't shown. Leave out to end
+                the visit. Requires app version 27.1.1; earlier versions ignore it and use the
+                page that is shown.
+
         Returns:
             Result: The result of the operation.
-        """
-        return Result.from_dict(self._post('/navigate/home'))
 
-    def navigate_refresh(self):
+        Raises:
+            NotFoundError: No tab has that id.
+        """
+        return Result.from_dict(self._post('/navigate/home', json=self._tab_reference(tab)))
+
+    def navigate_refresh(self, tab: int | None = None):
         """Reload the current page.
 
+        Args:
+            tab: The id of the tab to use, from ``tabs_list()``. The tab isn't shown. Leave out to use
+                the tab that is shown. Requires app version 27.1.1; earlier versions ignore it and
+                use the page that is shown.
+
         Returns:
             Result: The result of the operation.
-        """
-        return Result.from_dict(self._post('/navigate/refresh'))
 
-    def navigate_forward(self):
+        Raises:
+            NotFoundError: No tab has that id.
+        """
+        return Result.from_dict(self._post('/navigate/refresh', json=self._tab_reference(tab)))
+
+    def navigate_forward(self, tab: int | None = None):
         """Navigate forward in the browsing history.
 
+        Args:
+            tab: The id of the tab to use, from ``tabs_list()``. The tab isn't shown. Leave out to use
+                the tab that is shown. Requires app version 27.1.1; earlier versions ignore it and
+                use the page that is shown.
+
         Returns:
             Result: The result of the operation.
-        """
-        return Result.from_dict(self._post('/navigate/forward'))
 
-    def navigate_backward(self):
+        Raises:
+            NotFoundError: No tab has that id.
+        """
+        return Result.from_dict(self._post('/navigate/forward', json=self._tab_reference(tab)))
+
+    def navigate_backward(self, tab: int | None = None):
         """Navigate back in the browsing history.
 
+        Args:
+            tab: The id of the tab to use, from ``tabs_list()``. The tab isn't shown. Leave out to use
+                the tab that is shown. Requires app version 27.1.1; earlier versions ignore it and
+                use the page that is shown.
+
         Returns:
             Result: The result of the operation.
-        """
-        return Result.from_dict(self._post('/navigate/backward'))
 
-    def navigate_url(self, url: str):
+        Raises:
+            NotFoundError: No tab has that id.
+        """
+        return Result.from_dict(self._post('/navigate/backward', json=self._tab_reference(tab)))
+
+    def navigate_url(self, url: str, tab: int | None = None):
         """Navigate to a URL.
 
         Args:
             url: The URL to load, eg. ``https://example.com``.
+            tab: The id of the tab to use, from ``tabs_list()``. The tab isn't shown. Leave out to use
+                the tab that is shown. Requires app version 27.1.1; earlier versions ignore it and
+                use the page that is shown.
 
         Returns:
             Result: The result of the operation.
+
+        Raises:
+            NotFoundError: No tab has that id.
         """
-        return Result.from_dict(self._post('/navigate/url', json={'url': url}))
+        return Result.from_dict(self._post('/navigate/url', json={'url': url, **self._tab_reference(tab)}))
+
+    # Tabs
+    @staticmethod
+    def _require_tab_support(response: dict[str, Any]) -> dict[str, Any]:
+        # App versions without tabs answer 200 with error: true, not an HTTP error.
+        if response.get('error'):
+            raise NotSupportedError(response.get('reason') or "Tabs aren't supported by this app version")
+        return response
+
+    def tabs_list(self) -> list[Tab]:
+        """List the open tabs, in tab bar order. Requires app version 27.1.1.
+
+        Returns:
+            list[Tab]: The open tabs. The tab that is shown has ``active`` set to ``True``.
+
+        Raises:
+            NotSupportedError: The app version doesn't support tabs.
+        """
+        response = self._require_tab_support(self._get('/tab'))
+        return [Tab.from_dict(t) for t in response.get('tabs') or []]
+
+    def tab_open(self, url: str | None = None) -> Tab:
+        """Open a tab at the end of the tab bar and show it. Requires app version 27.1.1.
+
+        Args:
+            url: The address to load: http, https, or ``about:blank``. Leave out to open what the
+                "New tab page" setting chooses.
+
+        Returns:
+            Tab: The new tab, without ``url`` and ``title`` since it hasn't loaded yet.
+
+        Raises:
+            BadRequestError: The address can't be opened, eg. because of the domain restriction.
+            ForbiddenError: New tabs aren't allowed (the ``allowNewTabs`` setting is off).
+            ConflictError: The maximum number of tabs (10) is already open.
+            NotSupportedError: The app version doesn't support tabs.
+        """
+        response = self._require_tab_support(self._post('/tab', json={} if url is None else {'url': url}))
+        return Tab.from_dict(response['tab'])
+
+    def tab_show(self, tab: int) -> Tab:
+        """Show a tab, as tapping it in the tab bar does. Requires app version 27.1.1.
+
+        Args:
+            tab: The id of the tab, from ``tabs_list()``.
+
+        Returns:
+            Tab: The tab that is now shown.
+
+        Raises:
+            NotFoundError: No tab has that id, or the app version doesn't support tabs.
+        """
+        response = self._require_tab_support(self._put('/tab', json=self._tab_reference(tab)))
+        return Tab.from_dict(response['tab'])
+
+    def tab_close(self, tab: int):
+        """Close a tab. Requires app version 27.1.1.
+
+        Home tabs can be closed too, and come back when the visit ends. When the last tab closes,
+        a new one opens. The ids of the tabs after the closed one change.
+
+        Args:
+            tab: The id of the tab, from ``tabs_list()``.
+
+        Returns:
+            Result: The result of the operation.
+
+        Raises:
+            NotFoundError: No tab has that id.
+            NotSupportedError: The app version doesn't support tabs.
+        """
+        return Result.from_dict(self._require_tab_support(self._delete('/tab', json=self._tab_reference(tab))))
 
     # Print
-    def print(self):
+    def print(self, tab: int | None = None):
         """Print the current page.
 
         Uses silent printing to the default printer if it's enabled in the Kiosker app,
         otherwise the print dialog is shown on the device.
 
+        Args:
+            tab: The id of the tab to use, from ``tabs_list()``. The tab isn't shown. Leave out to use
+                the tab that is shown. Requires app version 27.1.1; earlier versions ignore it and
+                use the page that is shown.
+
         Returns:
             Result: The result of the operation.
+
+        Raises:
+            NotFoundError: No tab has that id.
         """
-        return Result.from_dict(self._post('/print'))
+        return Result.from_dict(self._post('/print', json=self._tab_reference(tab)))
 
     # Clear
     def clear_cookies(self):
@@ -277,16 +419,21 @@ class KioskerAPI:
         """Enable or disable Guided Access (Autonomous Single App Mode).
 
         The device must be supervised and allow Kiosker to use Autonomous Single App Mode.
-        The call returns before iOS has applied the change, so a successful result doesn't
-        confirm the new state. Use ``asam_get_state()`` to verify.
+        From app version 27.1.1, the call waits for iOS (at most 10 seconds) and only succeeds if
+        the state is the requested one. Earlier versions answer before iOS has applied the change:
+        use ``asam_get_state()`` to verify.
 
         Args:
             enabled: ``True`` to lock the device to Kiosker, ``False`` to unlock it.
 
         Returns:
             Result: The result of the request.
+
+        Raises:
+            ConflictError: iOS refused the change.
+            ConnectionError: iOS didn't answer in time and the state hasn't changed (HTTP 500).
         """
-        return Result.from_dict(self._post('/asam/state', json={'enabled': enabled}))
+        return Result.from_dict(self._post('/asam/state', json={'enabled': enabled}, timeout=max(self.timeout, ASAM_TIMEOUT)))
 
     def asam_get_state(self):
         """Get the Guided Access (Autonomous Single App Mode) state.

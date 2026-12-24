@@ -149,13 +149,38 @@ class ASAMState:
 
     Attributes:
         enabled: True if Guided Access is enabled and the device is locked to Kiosker.
+        mode: The kind of Single App Mode, "ios" from the iOS app. None from app versions
+            before 27.1.1.
     """
 
     enabled: bool
+    mode: Optional[str] = None
     
     @classmethod
     def from_dict(cls, state_data):
-        return cls(enabled=state_data['enabled'])
+        return cls(enabled=state_data['enabled'], mode=state_data.get('mode'))
+
+@dataclass
+class Tab:
+    """An open tab, as returned by ``KioskerAPI.tabs_list()``.
+
+    Attributes:
+        id: The tab's place in the tab bar, from 1. Changes when a tab before it closes.
+        active: True for the tab that is shown.
+        home: True for a home tab.
+        url: The tab's address, or None if it has none or the tab was just opened.
+        title: The page title, or None if it has none or the tab was just opened.
+    """
+
+    id: int
+    active: bool
+    home: bool
+    url: Optional[str] = None
+    title: Optional[str] = None
+
+    @classmethod
+    def from_dict(cls, tab_data: dict[str, Any]) -> Self:
+        return cls(id=tab_data['id'], active=tab_data['active'], home=tab_data['home'], url=tab_data.get('url'), title=tab_data.get('title'))
 
 @dataclass
 class Printer:

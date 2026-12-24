@@ -4,6 +4,7 @@ This Python library provides a comprehensive wrapper for the Kiosker API, enabli
 
 The kiosker-python-api package allows you to:
 - **Remote Control**: Navigate web pages, refresh content, and control browser functions
+- **Tabs**: List, open, show, and close tabs
 - **Device Management**: Monitor device status, battery levels, and system information
 - **Content Control**: Manage blackout screens for maintenance or emergency messaging
 - **Screen Management**: Control screensaver behavior and Guided Access (Autonomous Single App Mode)
@@ -35,7 +36,7 @@ KioskerAPI(host, token, port = 8081, ssl = False, verify = False, timeout = 10)
 
 ```python
 from kiosker import KioskerAPI
-from kiosker import Status, Result, Blackout, ScreensaverState, ASAMState, Printer, Certificate
+from kiosker import Status, Result, Blackout, ScreensaverState, ASAMState, Printer, Certificate, Tab
 api = KioskerAPI('10.0.1.100', 'token')
 ```
 
@@ -46,7 +47,7 @@ api = KioskerAPI('10.0.1.100', 'token')
 - **port** (int, optional): Port number (default: 8081)
 - **ssl** (bool, optional): Use HTTPS instead of HTTP (default: False)
 - **verify** (bool | ssl.SSLContext, optional): TLS certificate verification. `False` accepts any certificate, such as a self-signed one (default), `True` uses the system CA store, or pass an `ssl.SSLContext` to trust a specific certificate
-- **timeout** (float, optional): Seconds to wait for the device to answer (default: 10). `printers_list()` always waits at least 15 seconds, since printer discovery takes about 5 seconds on the device
+- **timeout** (float, optional): Seconds to wait for the device to answer (default: 10). `printers_list()` always waits at least 15 seconds, since printer discovery takes about 5 seconds on the device. So does `asam_set_enabled_state()`, since the device waits up to 10 seconds for iOS
 
 ---
 
@@ -114,7 +115,7 @@ print(f"Refresh result: {result}")
 result = api.navigate_home()
 print(f"Home navigation result: {result}")
 ```
-**Description**: Navigates the kiosk to the home page.
+**Description**: Navigates the kiosk to the home page. From app version 27.1.1, this ends the visit: tabs other than the home tabs close, each home tab loads its home address, and the first tab is shown. With `tab`, only that tab loads its home address.
 
 #### Navigate Forward
 ```python
@@ -136,6 +137,42 @@ result = api.print()
 print(f"Print result: {result}")
 ```
 **Description**: Prints the current page. Prints silently to the default printer if silent printing is enabled in the app, otherwise the print dialog is shown on the device.
+
+#### Use a Specific Tab
+```python
+result = api.navigate_url('https://example.com', tab=2)
+result = api.navigate_refresh(tab=2)
+```
+**Description**: `navigate_url()`, `navigate_refresh()`, `navigate_home()`, `navigate_forward()`, `navigate_backward()`, and `print()` take an optional `tab`, the id of a tab from `tabs_list()`. The tab isn't shown. Without `tab`, the tab that is shown is used, except by `navigate_home()`, which ends the visit. Raises `NotFoundError` if no tab has that id. Requires app version 27.1.1; earlier versions ignore `tab` and use the page that is shown.
+
+#### List Tabs
+```python
+tabs = api.tabs_list()
+for tab in tabs:
+    print(f"{tab.id}: {tab.title} {tab.url} active={tab.active}")
+```
+**Description**: Lists the open tabs in tab bar order. The tab functions require app version 27.1.1 and raise `NotSupportedError` on earlier versions, except `tab_show()`, which raises `NotFoundError`.
+
+#### Open a Tab
+```python
+tab = api.tab_open('https://example.com')
+print(f"Opened tab: {tab.id}")
+```
+**Description**: Opens a tab and shows it. Without a URL, the tab shows what the *New tab page* setting chooses. Raises `BadRequestError` if the address can't be opened, `ForbiddenError` if new tabs aren't allowed (`allowNewTabs`), and `ConflictError` if 10 tabs are already open.
+
+#### Show a Tab
+```python
+tab = api.tab_show(2)
+print(f"Shown tab: {tab}")
+```
+**Description**: Shows the tab with the given id. Raises `NotFoundError` if no tab has that id.
+
+#### Close a Tab
+```python
+result = api.tab_close(2)
+print(f"Tab closed: {result}")
+```
+**Description**: Closes the tab with the given id. The ids of the tabs after it change, so call `tabs_list()` again before using them. Raises `NotFoundError` if no tab has that id.
 
 #### Clear Cookies
 ```python
@@ -227,7 +264,7 @@ print(f"Guided Access enabled: {state.enabled}")
 result = api.asam_set_enabled_state(enabled=True)
 print(f"Guided Access set: {result}")
 ```
-**Description**: Enables or disables Guided Access (Autonomous Single App Mode). The device must be supervised and allow Kiosker to use Autonomous Single App Mode. The call returns before iOS applies the change, so use `asam_get_state()` to verify.
+**Description**: Enables or disables Guided Access (Autonomous Single App Mode). The device must be supervised and allow Kiosker to use Autonomous Single App Mode. From app version 27.1.1, the call waits for iOS (at most 10 seconds) and raises `ConflictError` if iOS refuses the change, or `ConnectionError` if iOS doesn't answer in time. Earlier versions answer before iOS applies the change, so use `asam_get_state()` to verify.
 
 #### Get Settings
 ```python
@@ -367,6 +404,17 @@ Represents the Guided Access (Autonomous Single App Mode) state.
 
 **Attributes**:
 - `enabled` (bool): Whether Guided Access is enabled and the device is locked to Kiosker.
+- `mode` (Optional[str]): The kind of Single App Mode, "ios" from the iOS app. `None` from app versions before 27.1.1.
+
+#### `Tab`
+Represents an open tab.
+
+**Attributes**:
+- `id` (int): The tab's place in the tab bar, from 1. Changes when a tab before it closes.
+- `active` (bool): `True` for the tab that is shown.
+- `home` (bool): `True` for a home tab.
+- `url` (Optional[str]): The tab's address, or `None` if it has none or the tab was just opened.
+- `title` (Optional[str]): The page title, or `None` if it has none or the tab was just opened.
 
 #### `Printer`
 Represents a printer.
@@ -413,11 +461,13 @@ from kiosker.exceptions import (
     ConnectionError,
     TimeoutError,
     AuthenticationError,
+    ForbiddenError,
     IPAuthenticationError,
     TLSVerificationError,
     BadRequestError,
     NotFoundError,
     ConflictError,
+    NotSupportedError,
     PingError
 )
 ```
@@ -428,11 +478,13 @@ from kiosker.exceptions import (
 - **`ConnectionError`**: Raised when connection to the Kiosker device fails
 - **`TimeoutError`**: Raised when the device doesn't answer within the timeout. A subclass of `ConnectionError`, so `except ConnectionError` still catches it
 - **`AuthenticationError`**: Raised when authentication fails
-- **`IPAuthenticationError`**: Raised when IP-list authentication fails
+- **`ForbiddenError`**: Raised when the device doesn't allow the action, eg. opening a tab when new tabs are turned off
+- **`IPAuthenticationError`**: Raised when IP-list authentication fails. A subclass of `ForbiddenError`, so catch it first to tell them apart
 - **`TLSVerificationError`**: Raised when TLS verification fails
 - **`BadRequestError`**: Raised when the request is invalid
-- **`NotFoundError`**: Raised when the referenced object (eg. a client certificate) doesn't exist
-- **`ConflictError`**: Raised when the operation is blocked because the setting is managed by MDM
+- **`NotFoundError`**: Raised when the referenced object (eg. a client certificate or a tab) doesn't exist
+- **`ConflictError`**: Raised when the operation is blocked, eg. because the setting is managed by MDM, too many tabs are open, or iOS refused to change Guided Access
+- **`NotSupportedError`**: Raised when the app version on the device doesn't support the function
 - **`PingError`**: Raised when ping operation fails
 
 #### Usage Example
@@ -472,34 +524,40 @@ source venv/bin/activate
 pip install build wheel setuptools twine pytest httpx
 ```
 
-5. Run tests against a device. Set `SSL=true` to use HTTPS and `VERIFY=true` to verify its certificate.
+5. Run the tests that don't need a device
+```shell
+pytest tests/test_client.py
+```
+
+6. Run tests against a device. Set `SSL=true` to use HTTPS and `VERIFY=true` to verify its certificate.
 ```shell
 HOST="0.0.0.0" TOKEN="" pytest -s
 ```
 Tests that change the device are skipped unless enabled:
 - `SETTINGS=true`: sets the start page url to `https://example.com`.
 - `PRINTER=true`: sets a random discovered printer as the default printer.
+- `TABS=true`: opens, shows, and closes a tab. Requires app version 27.1.1.
 - `CLIENT_CERTS=true`: adds, updates, and removes the public badssl.com test client certificate.
 ```shell
-HOST="0.0.0.0" TOKEN="" SETTINGS=true PRINTER=true CLIENT_CERTS=true pytest -s
+HOST="0.0.0.0" TOKEN="" SETTINGS=true PRINTER=true TABS=true CLIENT_CERTS=true pytest -s
 ```
 
-6. Build the library
+7. Build the library
 ```shell
 python -m build
 ```
 
-7. Install as local development dependency
+8. Install as local development dependency
 ```shell
 uv pip install -e /path/to/kiosker-python
 ```
 
-8. Upload to test
+9. Upload to test
 ```shell
 twine upload --repository testpypi dist/*
 ```
 
-9. Upload to prod
+10. Upload to prod
 ```shell
 twine upload dist/*
 ```

@@ -13,7 +13,10 @@ class TimeoutError(ConnectionError):
 class AuthenticationError(KioskerException):
     """Exception raised when authentication fails."""
 
-class IPAuthenticationError(KioskerException):
+class ForbiddenError(KioskerException):
+    """Exception raised when the device doesn't allow the action, eg. because new tabs are turned off."""
+
+class IPAuthenticationError(ForbiddenError):
     """Exception raised when ip-list authentication fails."""
 
 class TLSVerificationError(KioskerException):
@@ -26,7 +29,11 @@ class NotFoundError(KioskerException):
     """Exception raised when the requested object doesn't exist."""
 
 class ConflictError(KioskerException):
-    """Exception raised when the operation is blocked, eg. because the setting is managed by MDM."""
+    """Exception raised when the operation is blocked, eg. because the setting is managed by MDM or
+    too many tabs are open."""
+
+class NotSupportedError(KioskerException):
+    """Exception raised when the app version on the device doesn't support the function."""
 
 class PingError(KioskerException):
     """Exception raised when ping fails."""
